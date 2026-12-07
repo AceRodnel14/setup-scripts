@@ -1,0 +1,207 @@
+# ~/.zshrc - portable zsh config (WSL, Debian/Ubuntu/Kali, Fedora, Arch, macOS)
+#
+# Installed by setup-scripts. Machine-specific overrides (extra PATHs, aliases,
+# secrets) go in ~/.zshrc.local, which is sourced near the end.
+
+# ---------------------------------------------------------------- options
+setopt autocd              # type a directory name to cd into it
+setopt interactivecomments # allow # comments on the command line
+setopt magicequalsubst     # expand ~ in foo=~/bar
+setopt nonomatch           # pass unmatched globs through like bash
+setopt notify              # report background job status immediately
+setopt numericglobsort     # sort file1, file2, file10 numerically
+setopt promptsubst         # allow $(...) in the prompt
+
+WORDCHARS='_-'             # ctrl+arrow stops at / . etc.
+PROMPT_EOL_MARK=""         # hide the '%' shown after output without newline
+
+# ---------------------------------------------------------------- history
+# Large history, written immediately by every shell and shared between all
+# open terminals / ssh sessions, so sessions never overwrite each other.
+HISTFILE=~/.zsh_history
+HISTSIZE=120000            # lines kept in memory (larger than SAVEHIST so dups expire first)
+SAVEHIST=100000            # lines kept in $HISTFILE
+setopt extended_history    # save timestamp + duration of each command
+setopt share_history       # append each command right away and read other sessions' commands
+setopt hist_fcntl_lock     # proper file locking when several shells write at once
+setopt hist_expire_dups_first # trim duplicates first when the file is full
+setopt hist_ignore_dups    # don't record the same command twice in a row
+setopt hist_ignore_space   # commands starting with a space are not recorded
+setopt hist_reduce_blanks  # strip superfluous whitespace
+setopt hist_verify         # show !! expansions before running them
+
+alias history='history -i 1'   # full history with timestamps (like bash HISTTIMEFORMAT)
+
+# Import ~/.bash_history into ~/.zsh_history (run once; safe to re-run, skips commands already there).
+import-bash-history() {
+    local src=${1:-$HOME/.bash_history} line e count=0
+    [[ -r $src ]] || { print -u2 "import-bash-history: cannot read $src"; return 1; }
+    fc -RI                                   # pick up what other sessions wrote
+    local -A seen
+    for e in "${(@f)$(fc -ln 1 2>/dev/null)}"; do seen[${(j: :)${=e}}]=1; done
+    while IFS= read -r line || [[ -n $line ]]; do
+        line=${line//$'\0'/}                 # drop NUL bytes (left by unclean WSL shutdowns)
+        e=${(j: :)${=line}}
+        [[ $line == \#<-> || -z $e || -n ${seen[$e]} ]] && continue
+        seen[$e]=1
+        print -sr -- "$line"
+        (( count++ ))
+    done < $src
+    fc -AI                                   # append the new entries to $HISTFILE
+    print "Imported $count commands from $src"
+}
+
+# ---------------------------------------------------------------- keys
+bindkey -e                                        # emacs key bindings
+bindkey ' ' magic-space                           # expand !! on space
+bindkey '^U' backward-kill-line                   # ctrl+U
+bindkey '^[[3;5~' kill-word                       # ctrl+Del
+bindkey '^[[3~' delete-char                       # Del
+bindkey '^[[1;5C' forward-word                    # ctrl+right
+bindkey '^[[1;5D' backward-word                   # ctrl+left
+bindkey '^[[5~' beginning-of-buffer-or-history    # PageUp
+bindkey '^[[6~' end-of-buffer-or-history          # PageDown
+bindkey '^[[H' beginning-of-line                  # Home
+bindkey '^[OH' beginning-of-line
+bindkey '^[[1~' beginning-of-line                 # Home (tmux/screen)
+bindkey '^[[F' end-of-line                        # End
+bindkey '^[OF' end-of-line
+bindkey '^[[4~' end-of-line                       # End (tmux/screen)
+bindkey '^[[Z' undo                               # shift+tab
+
+# Up/Down: search history for commands starting with what is already typed
+autoload -Uz up-line-or-beginning-search down-line-or-beginning-search
+zle -N up-line-or-beginning-search
+zle -N down-line-or-beginning-search
+bindkey '^[[A' up-line-or-beginning-search
+bindkey '^[OA' up-line-or-beginning-search
+bindkey '^[[B' down-line-or-beginning-search
+bindkey '^[OB' down-line-or-beginning-search
+
+# ---------------------------------------------------------------- completion
+mkdir -p ~/.cache
+autoload -Uz compinit
+compinit -d ~/.cache/zcompdump
+zstyle ':completion:*' menu select                       # arrow-key menu on Tab
+zstyle ':completion:*' completer _expand _complete _approximate
+zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}' 'r:|[._-]=* r:|=*'
+zstyle ':completion:*' group-name ''
+zstyle ':completion:*' format '%F{yellow}-- %d --%f'
+zstyle ':completion:*' verbose true
+zstyle ':completion:*' rehash true                       # find newly installed commands
+zstyle ':completion:*' use-cache on
+zstyle ':completion:*' cache-path ~/.cache/zcompcache
+zstyle ':completion:*:kill:*' command 'ps -u $USER -o pid,%cpu,tty,cputime,cmd'
+
+# ---------------------------------------------------------------- colors / aliases / PATH
+if command -v dircolors >/dev/null; then
+    [[ -r ~/.dircolors ]] && eval "$(dircolors -b ~/.dircolors)" || eval "$(dircolors -b)"
+    export LS_COLORS="$LS_COLORS:ow=30;44:"   # readable 777 dirs (common on /mnt/c in WSL)
+    alias ls='ls --color=auto'
+    zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
+else
+    export CLICOLOR=1                          # macOS/BSD ls
+fi
+alias grep='grep --color=auto'
+diff --color=auto /dev/null /dev/null >/dev/null 2>&1 && alias diff='diff --color=auto'
+ip --color=auto -V >/dev/null 2>&1 && alias ip='ip --color=auto'
+alias ll='ls -l'
+alias la='ls -A'
+alias l='ls -CF'
+
+export LESS_TERMCAP_mb=$'\E[1;31m' LESS_TERMCAP_md=$'\E[1;36m' LESS_TERMCAP_me=$'\E[0m'
+export LESS_TERMCAP_so=$'\E[01;33m' LESS_TERMCAP_se=$'\E[0m'
+export LESS_TERMCAP_us=$'\E[1;32m' LESS_TERMCAP_ue=$'\E[0m'
+export MANROFFOPT="-c"
+
+TIMEFMT=$'\nreal\t%E\nuser\t%U\nsys\t%S\ncpu\t%P'
+
+[[ -d /usr/local/go/bin ]] && path=(/usr/local/go/bin $path)
+[[ -d $HOME/go/bin ]] && path=($HOME/go/bin $path)
+[[ -d $HOME/.local/bin ]] && path=($HOME/.local/bin $path)
+typeset -U path                                  # no duplicate PATH entries
+[[ -r ~/.bash_aliases ]] && source ~/.bash_aliases
+
+# ---------------------------------------------------------------- auto-venv (Python + uv) & helpers
+VIRTUAL_ENV_DISABLE_PROMPT=1
+[[ -r ~/.config/setup-scripts/auto-venv.sh ]] && source ~/.config/setup-scripts/auto-venv.sh
+[[ -r ~/.config/setup-scripts/helpers.sh ]] && source ~/.config/setup-scripts/helpers.sh
+
+# ---------------------------------------------------------------- prompt & tab title
+# Two-line prompt (Kali style). Ctrl+P toggles a one-line prompt.
+PROMPT_ALTERNATIVE=twoline
+NEWLINE_BEFORE_PROMPT=yes
+
+_prompt_venv_segment() {
+    local suffix=${1:-}
+    if [[ -n ${AUTO_VENV_LABEL:-} ]]; then
+        print -rn -- "(${AUTO_VENV_LABEL})${suffix}"
+    elif [[ -z ${AUTO_VENV_DEFAULT:-} && -n ${VIRTUAL_ENV:-} ]]; then
+        print -rn -- "(${VIRTUAL_ENV:t})${suffix}"
+    fi
+}
+
+configure_prompt() {
+    case $PROMPT_ALTERNATIVE in
+        twoline)
+            PROMPT=$'%F{%(#.blue.green)}┌──$(_prompt_venv_segment "─")(%B%F{%(#.red.blue)}%n㉿%m%b%F{%(#.blue.green)})-[%B%F{reset}%(6~.%-1~/…/%4~.%5~)%b%F{%(#.blue.green)}]\n└─%B%(#.%F{red}#.%F{blue}$)%b%F{reset} '
+            ;;
+        oneline)
+            PROMPT=$'$(_prompt_venv_segment)%B%F{%(#.red.blue)}%n@%m%b%F{reset}:%B%F{%(#.blue.green)}%~%b%F{reset}%(#.#.$) '
+            ;;
+    esac
+}
+configure_prompt
+
+toggle_oneline_prompt() {
+    [[ $PROMPT_ALTERNATIVE == oneline ]] && PROMPT_ALTERNATIVE=twoline || PROMPT_ALTERNATIVE=oneline
+    configure_prompt
+    zle reset-prompt
+}
+zle -N toggle_oneline_prompt
+bindkey '^P' toggle_oneline_prompt
+
+autoload -Uz add-zsh-hook
+_prompt_precmd() {
+    # Dynamically set terminal tab/window title to the WSL distro name (or user@host outside WSL).
+    if [[ -n ${WT_SESSION:-} ]] || [[ $TERM == (xterm*|rxvt*|alacritty|ghostty*|wezterm|foot*|tmux*|screen*) ]]; then
+        if [[ -n ${WSL_DISTRO_NAME:-} ]]; then
+            print -rn -- $'\e]0;'"$WSL_DISTRO_NAME"$'\a'
+        else
+            print -Pn -- '\e]0;%n@%m\a'
+        fi
+    fi
+    if [[ $NEWLINE_BEFORE_PROMPT == yes ]]; then
+        [[ -n $_PROMPT_SHOWN ]] && print ""
+        _PROMPT_SHOWN=1
+    fi
+}
+add-zsh-hook precmd _prompt_precmd
+
+# ---------------------------------------------------------------- plugins
+# Looks in the usual package locations for each OS; skipped quietly if not installed.
+_source_plugin() {
+    local name=$1 dir
+    for dir in /usr/share/$name /usr/share/zsh/plugins/$name /usr/local/share/$name \
+               /opt/homebrew/share/$name ~/.zsh/plugins/$name; do
+        [[ -r $dir/$name.zsh ]] && { source $dir/$name.zsh; return 0; }
+    done
+    return 1
+}
+
+# Grey inline suggestion from history as you type; Right arrow / End accepts.
+ZSH_AUTOSUGGEST_STRATEGY=(history)
+ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE='fg=244'
+_source_plugin zsh-autosuggestions && bindkey '^ ' autosuggest-accept   # ctrl+space also accepts
+
+[[ -r /etc/zsh_command_not_found ]] && source /etc/zsh_command_not_found
+
+# Machine-specific overrides
+[[ -r ~/.zshrc.local ]] && source ~/.zshrc.local
+
+# Syntax highlighting must be loaded last
+if _source_plugin zsh-syntax-highlighting; then
+    ZSH_HIGHLIGHT_HIGHLIGHTERS=(main brackets)
+    ZSH_HIGHLIGHT_STYLES[comment]=fg=244
+fi
+unfunction _source_plugin
