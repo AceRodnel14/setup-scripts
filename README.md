@@ -11,6 +11,7 @@ setup-scripts/
 │   ├── provision.sh           # Linux provisioner (also runnable standalone inside any WSL)
 │   ├── update.sh              # `update` (apt) & `update python|go|node` version switcher
 │   ├── install-tools.sh       # `install` / `install-tools` wizard for missing tools & custom scripts
+│   ├── verify.sh              # `verify-setup` inspector for installed tools/configs & interactive fixes
 │   └── migrate-bash-to-zsh.sh # Migrate an existing Linux/Pi/WSL machine from bash to zsh + history
 ├── templates/
 │   ├── zshrc                  # Portable zsh config with dynamic WSL tab title & plugins
@@ -55,9 +56,13 @@ You can run either the interactive selective installer (`scripts/install-tools.s
 ```bash
 chmod +x scripts/install-tools.sh scripts/provision.sh
 
-# Interactive wizard: shows only tools not yet installed on this machine
+# Interactive wizard: shows only tools not yet installed (or unconfigured) on this machine
 ./scripts/install-tools.sh
 ./scripts/install-tools.sh --dry-run
+
+# Verify installed tools & configurations (and prompt to fix any installed-but-unconfigured items like SSH)
+./scripts/verify.sh
+./scripts/verify.sh --check-only
 
 # Or install specific tools directly (e.g. Docker + Incus + KVM + Zsh + SSH server + CA certs)
 ./scripts/install-tools.sh docker incus kvm zsh ssh-server ca-certs
@@ -139,10 +144,12 @@ Sourced into both `zsh` and `bash` via `templates/helpers.sh` (automatically res
 - **`update python [version]`** — installs/switches Python via `uv`, updates `~/.venv` (and optionally the current project's `.venv`), refreshes your current shell automatically, and asks whether to delete the previous `uv` Python (default `N` so switching back is instant).
 - **`update go [version]`** — installs/switches Go side-by-side under `/usr/local/go-versions/go<ver>` via `/usr/local/go` symlink, and asks whether to delete the previous version (default `N`).
 - **`update node [version]`** — installs/switches Node.js via `fnm` (`lts` default, e.g. Node 26 Active LTS, or `24` Maintenance LTS), updates `fnm default` + your current shell, and asks whether to delete the previous version (default `N`).
-- **`install`** (no args) / **`install-tools`** — scans the machine, **hides tools that are already installed**, prompts only for missing tools and any custom scripts under `~/setup-scripts/extras/<name>/install.sh` (or `~/setup-scripts/<name>/install.sh`), and installs only what you select. Passing arguments to `install` (e.g. `install -m 0755 src dst`) transparently forwards to GNU `/usr/bin/install`.
+- **`install`** (no args) / **`install-tools`** — scans the machine, **hides tools that are already installed**, prompts only for missing tools (or unhardened preinstalled `ssh-server`) and any custom scripts under `~/setup-scripts/extras/<name>/install.sh` (or `~/setup-scripts/<name>/install.sh`), and installs only what you select. Use `--force <tool>` to reconfigure an already-installed tool. Passing arguments to `install` (e.g. `install -m 0755 src dst`) transparently forwards to GNU `/usr/bin/install`.
+- **`verify-setup`** (`scripts/verify.sh`) — inspects all managed tools and reports `[OK]` (installed and configured), `[WARN]` (installed, missing configuration such as SSH hardening, group membership, Incus Web UI, or Docker+Incus coexistence rules), or `[MISS]` (not installed), then prompts to fix only the `[WARN]` items. Use `--check-only` for a read-only status report.
 
 On already-built machines, you can run them directly from your cloned repo:
 ```bash
+~/setup-scripts/scripts/verify.sh
 ~/setup-scripts/scripts/install-tools.sh
 ~/setup-scripts/scripts/update.sh python
 ```

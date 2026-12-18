@@ -7,6 +7,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROVISION="$ROOT_DIR/scripts/provision.sh"
 UPDATE_SCRIPT="$ROOT_DIR/scripts/update.sh"
 INSTALL_SCRIPT="$ROOT_DIR/scripts/install-tools.sh"
+VERIFY_SCRIPT="$ROOT_DIR/scripts/verify.sh"
 MIGRATE_SCRIPT="$ROOT_DIR/scripts/migrate-bash-to-zsh.sh"
 AUTO_VENV="$ROOT_DIR/templates/auto-venv.sh"
 ZSHRC="$ROOT_DIR/templates/zshrc"
@@ -24,6 +25,7 @@ fail() { printf '[FAIL] %s\n' "$*" >&2; exit 1; }
 bash -n "$PROVISION"
 bash -n "$UPDATE_SCRIPT"
 bash -n "$INSTALL_SCRIPT"
+bash -n "$VERIFY_SCRIPT"
 bash -n "$MIGRATE_SCRIPT"
 bash -n "$AUTO_VENV"
 bash -n "$BASHRC_SNIPPET"
@@ -40,7 +42,7 @@ fi
 
 # 2. Shellcheck (when installed)
 if command -v shellcheck >/dev/null 2>&1; then
-    shellcheck -s bash "$PROVISION" "$UPDATE_SCRIPT" "$INSTALL_SCRIPT" "$MIGRATE_SCRIPT" "$BASHRC_SNIPPET" "$HELPERS" "$0"
+    shellcheck -s bash "$PROVISION" "$UPDATE_SCRIPT" "$INSTALL_SCRIPT" "$VERIFY_SCRIPT" "$MIGRATE_SCRIPT" "$BASHRC_SNIPPET" "$HELPERS" "$0"
     shellcheck -s bash "$AUTO_VENV"
     pass "shellcheck passed"
 fi
@@ -397,7 +399,41 @@ grep -q "docker-ce" <<<"$dry_stack" || fail "install-tools --dry-run docker incu
 grep -q "incus (stable + Web UI on https://127.0.0.1:1443)" <<<"$dry_stack" || fail "install-tools --dry-run docker incus kvm missing incus + local Web UI"
 grep -q "kvm + libvirt + virt-manager" <<<"$dry_stack" || fail "install-tools --dry-run docker incus kvm missing kvm"
 grep -q "container-coexistence" <<<"$dry_stack" || fail "install-tools --dry-run docker incus kvm missing coexistence"
-pass "install-tools.sh missing-tool filtering, host stack, and custom-script discovery tests"
+
+# Verify --force reconfigures an already-installed tool (mocked 'go' in MOCK_BIN)
+force_go="$(env -i HOME="$MOCK_HOME" PATH="$MIN_PATH" "$INSTALL_SCRIPT" --force --dry-run go)"
+grep -q "go (latest)" <<<"$force_go" || fail "install-tools --force --dry-run go did not run provision for installed go"
+pass "install-tools.sh missing-tool filtering, --force, host stack, and custom-script discovery tests"
+
+# 9b. Tests for verify.sh (help, unhardened ssh-server detection + --fix-all --dry-run, unknown tool rejection)
+"$VERIFY_SCRIPT" --help >/dev/null
+if [[ ! -f /etc/ssh/sshd_config.d/99-setup-scripts.conf ]]; then
+    # Mock sshd in isolated PATH to simulate preinstalled openssh-server without setup-scripts hardening
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$ISOLATED_BIN/sshd"
+    chmod +x "$ISOLATED_BIN/sshd"
+
+    # install-tools --list must STILL offer ssh-server when 99-setup-scripts.conf is missing
+    ssh_list="$(env -i HOME="$MOCK_HOME" PATH="$ISOLATED_BIN" "$INSTALL_SCRIPT" --list)"
+    grep -qE '^\s+ssh-server\s' <<<"$ssh_list" || fail "install-tools --list should still offer unhardened ssh-server"
+
+    # verify.sh --check-only must flag unhardened ssh-server as [WARN] and exit non-zero
+    ver_rc=0
+    ver_out="$(env -i HOME="$MOCK_HOME" PATH="$ISOLATED_BIN" "$VERIFY_SCRIPT" --check-only ssh-server)" || ver_rc=$?
+    [[ "$ver_rc" -ne 0 ]] || fail "verify.sh --check-only should exit non-zero for unhardened ssh-server"
+    grep -q "WARN" <<<"$ver_out" || fail "verify.sh missing [WARN] for unhardened ssh-server: $ver_out"
+    grep -q "not hardened" <<<"$ver_out" || fail "verify.sh missing hardening details: $ver_out"
+
+    # verify.sh --fix-all --dry-run should invoke install-tools --force --dry-run ssh-server
+    if [[ "$(id -u)" -ne 0 ]]; then
+        fix_out="$(env -i HOME="$MOCK_HOME" PATH="$ISOLATED_BIN" "$VERIFY_SCRIPT" --fix-all --dry-run ssh-server)"
+        grep -q "openssh-server (PermitRootLogin=no" <<<"$fix_out" || fail "verify.sh --fix-all --dry-run did not trigger ssh-server hardening: $fix_out"
+    fi
+fi
+
+if "$VERIFY_SCRIPT" --check-only nonexistent-tool >/dev/null 2>&1; then
+    fail "verify.sh should reject unknown tool"
+fi
+pass "verify.sh inspection, unhardened ssh-server fix prompt, and validation tests"
 
 # 10. Verify helpers.sh `install <args>` safely passes through to GNU /usr/bin/install
 HELPER_HOME="$TMP_TEST/helper-home"

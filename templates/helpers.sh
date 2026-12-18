@@ -73,6 +73,16 @@ install-tools() {
     "$scripts_dir/install-tools.sh" "$@"
 }
 
+# `verify-setup [flags] [tool ...]` -> verify installed tools/configs & prompt to fix issues
+verify-setup() {
+    local scripts_dir
+    if ! scripts_dir="$(_setup_scripts_dir)" || [ ! -x "$scripts_dir/verify.sh" ]; then
+        printf 'verify-setup: verify.sh not found in ~/setup-scripts/scripts or ~/.config/setup-scripts/scripts\n' >&2
+        return 1
+    fi
+    "$scripts_dir/verify.sh" "$@"
+}
+
 # Safe interactive wrapper for `install`:
 #   - `install` (no arguments): opens the missing-tools wizard.
 #   - `install <args>`: passes straight through to GNU /usr/bin/install so

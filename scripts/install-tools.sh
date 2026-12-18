@@ -21,6 +21,7 @@ fi
 DRY_RUN=0
 LIST_ONLY=0
 INSTALL_ALL=0
+FORCE_RECONFIG=0
 REQUESTED_TOOLS=()
 
 # Managed tool catalog: id|label|version_flag|default_ver
@@ -61,6 +62,7 @@ machine, hides everything already present, and prompts to install what you want.
 Options:
   --list          Print missing tools/scripts and exit
   --all           Select all missing tools without individual y/N prompts
+  --force         Re-run/reconfigure specified tool(s) even if already installed
   --dry-run       Preview actions without installing anything
   -h, --help      Show this help
 EOF
@@ -117,7 +119,10 @@ is_tool_installed() {
         codex)       command -v codex >/dev/null 2>&1 ;;
         code)        command -v code >/dev/null 2>&1 ;;
         docker)      command -v docker >/dev/null 2>&1 ;;
-        ssh-server)  command -v sshd >/dev/null 2>&1 || [[ -x /usr/sbin/sshd ]] ;;
+        ssh-server)
+            (command -v sshd >/dev/null 2>&1 || [[ -x /usr/sbin/sshd ]]) && \
+            [[ -f /etc/ssh/sshd_config.d/99-setup-scripts.conf ]]
+            ;;
         incus)       command -v incus >/dev/null 2>&1 ;;
         kvm)         command -v virt-manager >/dev/null 2>&1 && command -v virsh >/dev/null 2>&1 ;;
         ca-certs)    return 1 ;; # Always allow installing/adding custom CA certs
@@ -160,6 +165,7 @@ parse_args() {
         case "$1" in
             --list)    LIST_ONLY=1; shift ;;
             --all)     INSTALL_ALL=1; shift ;;
+            --force|--reconfigure) FORCE_RECONFIG=1; shift ;;
             --dry-run) DRY_RUN=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*)
@@ -195,7 +201,7 @@ main() {
 
     discover_missing_sibling_scripts
 
-    if [[ ${#missing_catalog[@]} -eq 0 && ${#MISSING_SIBLINGS[@]} -eq 0 ]]; then
+    if [[ ${#missing_catalog[@]} -eq 0 && ${#MISSING_SIBLINGS[@]} -eq 0 && "$FORCE_RECONFIG" -eq 0 ]]; then
         log_ok "All managed tools and setup scripts are already installed."
         exit 0
     fi
@@ -220,9 +226,15 @@ main() {
 
     if [[ ${#REQUESTED_TOOLS[@]} -gt 0 ]]; then
         local req found
+        local search_catalog=()
+        if [[ "$FORCE_RECONFIG" -eq 1 ]]; then
+            search_catalog=("${CATALOG[@]}")
+        else
+            search_catalog=("${missing_catalog[@]}")
+        fi
         for req in "${REQUESTED_TOOLS[@]}"; do
             found=0
-            for entry in "${missing_catalog[@]}"; do
+            for entry in "${search_catalog[@]}"; do
                 IFS='|' read -r id _ _ _ <<<"$entry"
                 if [[ "$id" == "$req" ]]; then
                     selected_tools+=("$entry")

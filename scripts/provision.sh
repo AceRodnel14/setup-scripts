@@ -544,7 +544,7 @@ install_shell_support_files() {
         install -m 0644 "$TEMPLATES_DIR/bashrc-snippet.sh" "$cfg_dir/bashrc.sh"
         install -m 0644 "$TEMPLATES_DIR/helpers.sh" "$cfg_dir/helpers.sh"
         # Copy scripts/templates as fallback when ~/setup-scripts isn't present.
-        for s in provision.sh update.sh install-tools.sh; do
+        for s in provision.sh update.sh install-tools.sh verify.sh; do
             [[ -f "$SCRIPT_DIR/$s" ]] && install -m 0755 "$SCRIPT_DIR/$s" "$cfg_dir/scripts/$s"
         done
         for t in zshrc auto-venv.sh bashrc-snippet.sh helpers.sh; do
