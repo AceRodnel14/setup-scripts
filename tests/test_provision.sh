@@ -54,8 +54,43 @@ grep -q "docker-ce" <<<"$dry_out" || fail "dry-run missing docker"
 grep -q "platformio (latest)" <<<"$dry_out" || fail "dry-run missing platformio"
 grep -q "go (1.24.2)" <<<"$dry_out" || fail "dry-run missing pinned Go version"
 grep -q "terraform (1.11.4)" <<<"$dry_out" || fail "dry-run missing pinned Terraform version"
-grep -q "ssh-key (ed25519)" <<<"$dry_out" || fail "dry-run missing ssh-key"
+grep -q "ssh-key (ed25519" <<<"$dry_out" || fail "dry-run missing ssh-key"
 pass "provision.sh --dry-run with flags & version pins"
+
+# 3b. Host/VM tools dry-run (Chrome default, SSH server, Incus, KVM + virt-manager, coexistence)
+host_dry="$("$PROVISION" --dry-run --user testuser --with-chrome --set-chrome-default --with-docker --with-incus --incus-channel lts-6.0 --incus-ui-port 1443 --with-kvm --with-ssh-server --ssh-allow-users alice --create-ssh-key --ssh-authorize-key)"
+grep -q "default-browser" <<<"$host_dry" || fail "host dry-run missing default-browser"
+grep -q "openssh-server (PermitRootLogin=no, AllowUsers=alice, auth=password + SSH key)" <<<"$host_dry" || fail "host dry-run missing openssh-server config"
+grep -q "ssh-key (ed25519 + authorized_keys for alice)" <<<"$host_dry" || fail "host dry-run missing authorized ssh-key for alice"
+grep -q "incus (lts-6.0 + Web UI on https://127.0.0.1:1443)" <<<"$host_dry" || fail "host dry-run missing incus + local Web UI"
+grep -q "127.0.0.1:1443" <<<"$host_dry" || fail "host dry-run missing 127.0.0.1:1443 binding"
+grep -q "kvm + libvirt + virt-manager (local-only, pool: /var/lib/libvirt/images)" <<<"$host_dry" || fail "host dry-run missing kvm + virt-manager"
+grep -q "container-coexistence (Docker + Incus/KVM DOCKER-USER rules)" <<<"$host_dry" || fail "host dry-run missing Docker + Incus/KVM coexistence"
+grep -q "Access & Next Steps:" <<<"$host_dry" || fail "host dry-run missing Access & Next Steps summary section"
+grep -q "Incus Web UI (local-only): open https://127.0.0.1:1443" <<<"$host_dry" || fail "host dry-run missing Incus Web UI access URL in summary"
+grep -q "KVM / virt-manager (local-only): launch 'virt-manager'" <<<"$host_dry" || fail "host dry-run missing virt-manager access info in summary"
+grep -q "SSH Server: connect via 'ssh alice@<host-ip>'" <<<"$host_dry" || fail "host dry-run missing SSH access info in summary"
+
+ssh_keyonly_dry="$("$PROVISION" --dry-run --user testuser --with-ssh-server --ssh-allow-users bob --ssh-key-only)"
+grep -q "auth=SSH key only" <<<"$ssh_keyonly_dry" || fail "ssh-key-only dry-run missing key-only auth mode"
+
+# Custom CA certs dry-run (directory with .crt + .pem, tools-only mode, and missing path failure)
+MOCK_CA_DIR="$TMP_TEST/mock-certs"
+mkdir -p "$MOCK_CA_DIR"
+printf -- '-----BEGIN CERTIFICATE-----\nFAKECERT1\n-----END CERTIFICATE-----\n' > "$MOCK_CA_DIR/homelab-root.crt"
+printf -- '-----BEGIN CERTIFICATE-----\nFAKECERT2\n-----END CERTIFICATE-----\n' > "$MOCK_CA_DIR/internal-ca.pem"
+ca_dry="$("$PROVISION" --dry-run --user testuser --ca-cert "$MOCK_CA_DIR")"
+grep -q "homelab-root.crt" <<<"$ca_dry" || fail "ca-certs dry-run missing homelab-root.crt"
+grep -q "internal-ca.crt" <<<"$ca_dry" || fail "ca-certs dry-run did not normalize .pem to .crt"
+grep -q "ca-certs (2 custom CA(s) + OS store + Chrome NSS)" <<<"$ca_dry" || fail "ca-certs dry-run summary mismatch"
+
+ca_tools_dry="$("$PROVISION" --dry-run --user testuser --with-ca-certs)"
+grep -q "ca-certs (ca-certificates + libnss3-tools)" <<<"$ca_tools_dry" || fail "ca-certs tools-only dry-run mismatch"
+
+if "$PROVISION" --dry-run --user testuser --ca-cert "$TMP_TEST/does-not-exist.crt" >/dev/null 2>&1; then
+    fail "provision.sh should fail when --ca-cert path does not exist"
+fi
+pass "provision.sh --dry-run for host/VM tools (Chrome default, SSH server, Incus, KVM, coexistence, CA certs)"
 
 if "$PROVISION" --dry-run --shell fish >/dev/null 2>&1; then
     fail "provision.sh should reject invalid --shell fish"
@@ -63,7 +98,44 @@ fi
 if "$PROVISION" --dry-run --go-version "1.24;rm -rf /" >/dev/null 2>&1; then
     fail "provision.sh should reject unsafe version string"
 fi
+if "$PROVISION" --dry-run --with-ssh-server --ssh-allow-users root >/dev/null 2>&1; then
+    fail "provision.sh should reject root in --ssh-allow-users"
+fi
+if "$PROVISION" --dry-run --with-ssh-server --ssh-allow-users "alice,root" >/dev/null 2>&1; then
+    fail "provision.sh should reject root inside comma-separated --ssh-allow-users"
+fi
+if "$PROVISION" --dry-run --with-ssh-server --ssh-allow-users "alice;rm -rf /" >/dev/null 2>&1; then
+    fail "provision.sh should reject unsafe username in --ssh-allow-users"
+fi
+if "$PROVISION" --dry-run --with-ssh-server --user root >/dev/null 2>&1; then
+    fail "provision.sh should reject --with-ssh-server defaulting to root"
+fi
+if "$PROVISION" --dry-run --with-incus --incus-channel nightly >/dev/null 2>&1; then
+    fail "provision.sh should reject invalid --incus-channel"
+fi
+if "$PROVISION" --dry-run --with-incus --incus-ui-port 0 >/dev/null 2>&1; then
+    fail "provision.sh should reject --incus-ui-port 0"
+fi
+if "$PROVISION" --dry-run --with-incus --incus-ui-port 70000 >/dev/null 2>&1; then
+    fail "provision.sh should reject --incus-ui-port 70000"
+fi
+if "$PROVISION" --dry-run --with-incus --incus-ui-port abc >/dev/null 2>&1; then
+    fail "provision.sh should reject non-numeric --incus-ui-port"
+fi
 pass "provision.sh input validation"
+
+# 3c. Verify non-root ensure_sudo dry-run detection when sudo is absent
+if [[ "$(id -u)" -ne 0 ]]; then
+    NO_SUDO_BIN="$TMP_TEST/no-sudo-bin"
+    mkdir -p "$NO_SUDO_BIN"
+    for cmd in bash dirname basename id uname getent hostname mktemp grep rm cut sed awk cat printf tr mkdir chmod cp mv ln touch find env; do
+        cmd_path="$(command -v "$cmd" 2>/dev/null || true)"
+        [[ -n "$cmd_path" ]] && ln -sf "$cmd_path" "$NO_SUDO_BIN/$cmd"
+    done
+    nosudo_out="$(env -i HOME="$TMP_TEST" PATH="$NO_SUDO_BIN" "$PROVISION" --dry-run --no-update --no-shell-config --without-chrome --without-go --without-python-uv --without-node --without-terraform --without-aws --without-claude --without-kiro --without-antigravity --without-codex --without-code --without-setup-scripts)"
+    grep -q "without sudo; would install sudo via su" <<<"$nosudo_out" || fail "ensure_sudo dry-run did not detect missing sudo: $nosudo_out"
+    pass "provision.sh non-root missing-sudo bootstrap detection test"
+fi
 
 # 4. Functional test of auto-venv.sh in bash (default ~/.venv + project .venv + manual override)
 FAKE_HOME="$TMP_TEST/home"
@@ -301,14 +373,31 @@ if grep -qE '^\s+go\s' <<<"$list_out"; then
     fail "install-tools --list should hide already-installed go"
 fi
 grep -q "my-extra-script" <<<"$list_out" || fail "install-tools --list did not discover extras/my-extra-script"
+grep -qE '^\s+incus\s' <<<"$list_out" || fail "install-tools --list missing incus"
+grep -qE '^\s+kvm\s' <<<"$list_out" || fail "install-tools --list missing kvm"
+grep -qE '^\s+ca-certs\s' <<<"$list_out" || fail "install-tools --list missing ca-certs"
 if grep -q "already-done-script" <<<"$list_out"; then
     fail "install-tools --list should hide script whose is-installed.sh exits 0"
 fi
 
-# Verify dry-run of installing a missing custom script
+# Verify dry-run of installing a missing custom script and host stack (docker + incus + kvm)
 dry_sib="$(env -i HOME="$MOCK_HOME" PATH="$MIN_PATH" "$INSTALL_SCRIPT" --dry-run my-extra-script)"
 grep -q "extras/my-extra-script/install.sh" <<<"$dry_sib" || fail "install-tools --dry-run missing custom script invocation"
-pass "install-tools.sh missing-tool filtering and custom-script discovery tests"
+grep -q "Additional setup scripts summary" <<<"$dry_sib" || fail "install-tools --dry-run missing sibling summary banner"
+
+# Use an isolated PATH with only base commands so host-installed docker/incus/kvm don't mask this test.
+ISOLATED_BIN="$TMP_TEST/isolated-bin"
+mkdir -p "$ISOLATED_BIN"
+for cmd in bash dirname basename id uname getent hostname mktemp grep rm cut sed awk cat printf tr mkdir chmod cp mv ln touch find env sudo; do
+    cmd_path="$(command -v "$cmd" 2>/dev/null || true)"
+    [[ -n "$cmd_path" ]] && ln -sf "$cmd_path" "$ISOLATED_BIN/$cmd"
+done
+dry_stack="$(env -i HOME="$MOCK_HOME" PATH="$ISOLATED_BIN" "$INSTALL_SCRIPT" --dry-run docker incus kvm)"
+grep -q "docker-ce" <<<"$dry_stack" || fail "install-tools --dry-run docker incus kvm missing docker"
+grep -q "incus (stable + Web UI on https://127.0.0.1:1443)" <<<"$dry_stack" || fail "install-tools --dry-run docker incus kvm missing incus + local Web UI"
+grep -q "kvm + libvirt + virt-manager" <<<"$dry_stack" || fail "install-tools --dry-run docker incus kvm missing kvm"
+grep -q "container-coexistence" <<<"$dry_stack" || fail "install-tools --dry-run docker incus kvm missing coexistence"
+pass "install-tools.sh missing-tool filtering, host stack, and custom-script discovery tests"
 
 # 10. Verify helpers.sh `install <args>` safely passes through to GNU /usr/bin/install
 HELPER_HOME="$TMP_TEST/helper-home"

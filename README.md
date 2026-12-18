@@ -1,6 +1,6 @@
 # setup-scripts
 
-Interactive WSL2 creation wizard and Linux developer-environment scripts (default distro: `kali-linux`) with sensible defaults, optional version pinning, automatic Python + `uv` virtualenvs, dynamic terminal tab naming, runtime version switching (`update`), missing-tool installation (`install`), and optional native Docker Engine (without Docker Desktop) and PlatformIO.
+Interactive WSL2 creation wizard and Linux developer-environment / host provisioning scripts (default WSL distro: `kali-linux`) with sensible defaults, optional version pinning, automatic per-user Python + `uv` virtualenvs, dynamic terminal tab naming, runtime version switching (`update`), selective missing-tool installation (`install`), hardened OpenSSH server, and optional native Docker Engine + Compose, Incus (LXC), KVM + `virt-manager`, and PlatformIO.
 
 ## Layout
 
@@ -48,17 +48,27 @@ setup-scripts/
     -NonInteractive
 ```
 
-### Running `provision.sh` standalone inside an existing WSL
+### Running on a Linux Host, VM, MiniPC, or Existing WSL
 
-You can also run the Linux provisioner directly inside an existing Debian, Ubuntu, or Kali WSL:
+You can run either the interactive selective installer (`scripts/install-tools.sh`) or the full provisioner (`scripts/provision.sh`) directly on any Debian, Ubuntu, or Kali Linux machine (`amd64` or `arm64`):
 
 ```bash
-chmod +x scripts/provision.sh
+chmod +x scripts/install-tools.sh scripts/provision.sh
+
+# Interactive wizard: shows only tools not yet installed on this machine
+./scripts/install-tools.sh
+./scripts/install-tools.sh --dry-run
+
+# Or install specific tools directly (e.g. Docker + Incus + KVM + Zsh + SSH server + CA certs)
+./scripts/install-tools.sh docker incus kvm zsh ssh-server ca-certs
+
+# Full provisioner standalone (auto-skips /etc/wsl.conf when not in WSL)
 ./scripts/provision.sh --dry-run
-./scripts/provision.sh --with-docker --with-pio --create-ssh-key
+./scripts/provision.sh --with-docker --with-incus --with-kvm --with-ssh-server --ssh-allow-users myuser --create-ssh-key --ssh-authorize-key --ca-cert /path/to/my-ca.crt
 ```
 
-Run `./scripts/provision.sh --help` for all toggles and version-pinning flags.
+- **Root vs. non-root:** When run as `root`, commands execute directly without `sudo`. When run as a non-root user and `sudo` is not yet installed (e.g. minimal Debian), `provision.sh` installs and configures `sudo` via `su` first, then runs privileged steps with `sudo`. Per-user tools (including Python + `uv` + `~/.venv`) are configured for the user running the script (or `--user <name>`).
+- Run `./scripts/provision.sh --help` for all toggles and version-pinning flags.
 
 ## What Gets Configured
 
@@ -82,7 +92,7 @@ Run `./scripts/provision.sh --help` for all toggles and version-pinning flags.
 
 ### 4. Developer Tools & Optional Version Pinning
 Installed by default (customizable in the wizard; all default to `latest`/`lts` with optional version pinning):
-- **Google Chrome** (`google-chrome-stable` on `amd64`; falls back to `chromium` on `arm64`)
+- **Google Chrome** (`google-chrome-stable` on `amd64`; falls back to `chromium` on `arm64`), with an interactive prompt / `--set-chrome-default` flag to set it as the default web browser (`xdg-settings` + `update-alternatives`)
 - **Go** (`/usr/local/go-versions/go<ver>` linked at `/usr/local/go`, supports `amd64` and `arm64`)
 - **Python + `uv`** (with auto-venv)
 - **Node.js** (via `fnm`, defaults to current Active LTS — Node 26 — with easy switching to Maintenance LTS Node 24 or any version)
@@ -91,17 +101,30 @@ Installed by default (customizable in the wizard; all default to `latest`/`lts` 
 - **Claude CLI**, **Kiro CLI**, **Antigravity CLI (`agy`)**, **Codex CLI**
 - **VS Code (`code`)**: detects Windows VS Code interop first; installs the standalone Linux `code` CLI into `~/.local/bin/code` only if Windows interop is not found.
 
-### 5. Optional Native Docker Engine (No Docker Desktop)
-- Enables `systemd=true` in `/etc/wsl.conf`.
-- Installs Docker CE (`docker-ce`, `docker-ce-cli`, `containerd.io`, `docker-buildx-plugin`, `docker-compose-plugin`) from Docker's official repository (mapping Kali to Docker's official Debian suite automatically).
-- Adds your user to the `docker` group and enables `docker.service` so `docker` and `docker compose` run natively inside WSL without Docker Desktop.
+### 5. Optional Containers & Virtualization (Docker, Incus + Web UI, KVM + `virt-manager`)
+All three are independent opt-in choices, keep their management interfaces **strictly local** (`127.0.0.1` / local Unix sockets only), and can coexist on the same Linux host or miniPC:
+- **Docker Engine + Compose (`docker`):** Installs official Docker CE (`docker-ce`, `docker-ce-cli`, `containerd.io`, `docker-buildx-plugin`, `docker-compose-plugin`, mapping Kali to Debian automatically), keeps the daemon on the local Unix socket (`/var/run/docker.sock`), adds your user to `docker`, and enables `docker.service` (and `systemd=true` in `/etc/wsl.conf` when running inside WSL).
+- **Incus + Web UI (`incus`):** Configures the official Zabbly repository (`stable` or `lts-6.0`, `amd64` & `arm64`), installs `incus` and `incus-ui-canonical`, adds your user to `incus-admin`, enables `incus.socket`, checks port availability, and binds the Incus Web UI strictly to localhost at **`https://127.0.0.1:1443`** (configurable via `--incus-ui-port`). Run `incus admin init` after re-login to create your storage pool and `incusbr0`, then generate a browser client certificate from the Web UI and trust it with `incus config trust add-certificate <file.crt>`.
+- **KVM + libvirt + `virt-manager` (`kvm`):** Always installs `virt-manager` alongside QEMU/KVM (`qemu-kvm` + `ovmf` on `amd64`, `qemu-system-arm` + `qemu-efi-aarch64` on `arm64`), `libvirt-daemon-system`, `virtinst`, and `dnsmasq-base`. Keeps libvirt **local-only** (Unix socket `qemu:///system`, TCP/TLS sockets disabled), adds your user to `libvirt` and `kvm`, and starts + autostarts the `default` NAT network (`virbr0`) and the `default` VM storage pool at `/var/lib/libvirt/images`.
+- **Automatic Docker + Incus/KVM coexistence:** When Docker is installed alongside Incus or KVM, `provision.sh` enables IPv4 forwarding (`/etc/sysctl.d/99-setup-scripts-forwarding.conf`) and installs a `docker.service` `ExecStartPost` drop-in (`/usr/local/sbin/setup-scripts-bridge-coexist.sh`) so Docker's `FORWARD DROP` policy allows `incusbr0` and `virbr0` traffic automatically across restarts and reboots.
 
-### 6. Optional PlatformIO (`pio`)
+### 6. Optional Hardened OpenSSH Server (`ssh-server`)
+- Installs and enables `openssh-server` with `/etc/ssh/sshd_config.d/99-setup-scripts.conf` (validated via `sshd -t` before reload):
+  - `PermitRootLogin no` (root SSH login is always disabled and rejected from `AllowUsers`)
+  - `AllowUsers <selected-non-root-users>` (prompted interactively in `install-tools.sh` or passed via `--ssh-allow-users`)
+  - Supports both password and SSH key login by default (`--ssh-password-auth`, or `--ssh-key-only` for key-only)
+  - Optionally generates `~/.ssh/id_ed25519` in the allowed user's home directory and adds its public key to `~/.ssh/authorized_keys` (`--create-ssh-key --ssh-authorize-key`).
+
+### 7. Optional Custom CA Certificates (`ca-certs`)
+- Installs `ca-certificates` and `libnss3-tools` (for Chrome/Chromium NSS trust).
+- Accepts one or more `.crt`/`.pem` files or directories (`--ca-cert <path>`, or prompted interactively in `install-tools.sh`), normalizes `.pem` → `.crt` into `/usr/local/share/ca-certificates/`, runs `update-ca-certificates`, imports them into `~/.pki/nssdb` via `certutil`, and restarts `docker.service` if active so Docker trusts self-hosted HTTPS registries.
+
+### 8. Optional PlatformIO (`pio`)
 - Installs `platformio` via `uv tool install platformio` (`pio`, `platformio`, `piodebuggdb` in `~/.local/bin`).
 - Installs `build-essential`, `libusb-1.0-0`, `udev`, and `/etc/udev/rules.d/99-platformio-udev.rules`.
 - Adds your user to `dialout` and `plugdev` for USB-serial access via `usbipd-win`.
 
-### 7. Copying `setup-scripts` into `~/setup-scripts`
+### 9. Copying `setup-scripts` into `~/setup-scripts`
 - Enabled by default (disable with `-WithoutSetupScripts` / `--without-setup-scripts` or in the customize prompt).
 - Places the repository into the created user's home directory (`~/setup-scripts`) so all sibling scripts and tools are immediately usable.
 - Preserves full git history, active branch tracking, and the original `origin` remote (whether **GitHub** or **GitLab**, SSH or HTTPS) so **`git pull` works out of the box** inside `~/setup-scripts` (once your SSH key or credentials are configured on GitHub/GitLab):
@@ -109,7 +132,7 @@ Installed by default (customizable in the wizard; all default to `latest`/`lts` 
   - If `git` is not installed on Windows (but `.git` exists in your folder), transfers the folder with `.git` and reconstructs a clean Linux git clone inside WSL so `git pull` still works without Windows mode/CRLF issues.
   - If the folder has no `.git` directory at all, copies all files cleanly and normalizes `*.sh` scripts to LF + executable.
 
-### 8. Built-in `update` and `install` Shell Helpers (No Extra Binaries)
+### 10. Built-in `update` and `install` Shell Helpers (No Extra Binaries)
 Sourced into both `zsh` and `bash` via `templates/helpers.sh` (automatically resolving scripts from `~/setup-scripts/scripts/` so `git pull` updates them immediately):
 
 - **`update`** — runs `sudo apt-get update && sudo apt-get -y upgrade`.
@@ -124,7 +147,7 @@ On already-built machines, you can run them directly from your cloned repo:
 ~/setup-scripts/scripts/update.sh python
 ```
 
-### 9. Migrating Existing Linux / Raspberry Pi Machines from `bash` to `zsh`
+### 11. Migrating Existing Linux / Raspberry Pi Machines from `bash` to `zsh`
 Run [scripts/migrate-bash-to-zsh.sh](scripts/migrate-bash-to-zsh.sh) on an existing machine to switch safely from `bash` to `zsh` without losing your history:
 
 ```bash

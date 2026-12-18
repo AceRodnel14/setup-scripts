@@ -36,7 +36,11 @@ CATALOG=(
     "antigravity|Antigravity CLI (agy)||"
     "codex|OpenAI Codex CLI|--codex-version|latest"
     "code|VS Code CLI (code)||"
-    "docker|Native Docker Engine + CLI (no Docker Desktop)||"
+    "docker|Native Docker Engine + CLI + Compose||"
+    "ssh-server|OpenSSH Server (no root login, user allowlist, key/password)||"
+    "incus|Incus (LXC/VMs + local Web UI on 127.0.0.1:1443 via Zabbly)||"
+    "kvm|KVM + libvirt + virt-manager (local-only VMs, /var/lib/libvirt/images)||"
+    "ca-certs|Custom CA Certificates (OS store + Chrome NSS for self-hosted HTTPS)||"
     "pio|PlatformIO (pio) + udev rules + serial groups|--pio-version|latest"
     "zsh|Zsh + plugins + portable .zshrc||"
 )
@@ -113,6 +117,10 @@ is_tool_installed() {
         codex)       command -v codex >/dev/null 2>&1 ;;
         code)        command -v code >/dev/null 2>&1 ;;
         docker)      command -v docker >/dev/null 2>&1 ;;
+        ssh-server)  command -v sshd >/dev/null 2>&1 || [[ -x /usr/sbin/sshd ]] ;;
+        incus)       command -v incus >/dev/null 2>&1 ;;
+        kvm)         command -v virt-manager >/dev/null 2>&1 && command -v virsh >/dev/null 2>&1 ;;
+        ca-certs)    return 1 ;; # Always allow installing/adding custom CA certs
         pio)         command -v pio >/dev/null 2>&1 ;;
         zsh)         command -v zsh >/dev/null 2>&1 && [[ -f "$HOME/.zshrc" ]] ;;
         *)           return 1 ;;
@@ -208,6 +216,7 @@ main() {
     local selected_tools=()
     local selected_siblings=()
     local version_args=()
+    local extra_prov_args=()
 
     if [[ ${#REQUESTED_TOOLS[@]} -gt 0 ]]; then
         local req found
@@ -295,6 +304,104 @@ main() {
         fi
     fi
 
+    # Tool-specific interactive prompts (Chrome default browser, SSH server config, Incus channel).
+    local run_tool_prompts=0
+    if [[ ${#selected_tools[@]} -gt 0 && "$INSTALL_ALL" -eq 0 ]]; then
+        if [[ ${#REQUESTED_TOOLS[@]} -eq 0 ]] || [[ -t 0 && "$DRY_RUN" -eq 0 ]]; then
+            run_tool_prompts=1
+        fi
+    fi
+    if [[ "$run_tool_prompts" -eq 1 ]]; then
+        for entry in "${selected_tools[@]}"; do
+            IFS='|' read -r id _ _ _ <<<"$entry"
+            case "$id" in
+                chrome)
+                    if prompt_yes_no "Set Google Chrome (or Chromium) as the default web browser?" "n"; then
+                        extra_prov_args+=("--set-chrome-default")
+                    fi
+                    ;;
+                ssh-server)
+                    local cur_user ssh_users valid_users u
+                    cur_user="$(id -un)"
+                    while true; do
+                        if [[ "$cur_user" != "root" ]]; then
+                            ssh_users="$(prompt_default "Allowed SSH username(s) (space-separated, root is disabled)" "$cur_user")"
+                        else
+                            read -r -p "Allowed non-root SSH username(s) (space-separated): " ssh_users || true
+                        fi
+                        ssh_users="${ssh_users//,/ }"
+                        valid_users=1
+                        if [[ -z "${ssh_users// /}" ]]; then
+                            printf 'Please enter at least one non-root username.\n'
+                            valid_users=0
+                        else
+                            for u in $ssh_users; do
+                                if [[ "$u" == "root" ]]; then
+                                    printf "Root SSH login is disabled; do not include 'root'.\n"
+                                    valid_users=0
+                                    break
+                                fi
+                                if [[ ! "$u" =~ ^[a-z_][a-z0-9_-]*[$]?$ ]]; then
+                                    printf "Invalid Linux username: '%s'\n" "$u"
+                                    valid_users=0
+                                    break
+                                fi
+                            done
+                        fi
+                        [[ "$valid_users" -eq 1 ]] && break
+                    done
+                    extra_prov_args+=("--ssh-allow-users" "$ssh_users")
+
+                    if prompt_yes_no "Allow BOTH password and SSH key authentication (choose 'n' for SSH key only)?" "y"; then
+                        extra_prov_args+=("--ssh-password-auth")
+                    else
+                        extra_prov_args+=("--ssh-key-only")
+                    fi
+
+                    if prompt_yes_no "Generate ed25519 SSH key in the allowed user's ~/.ssh/ and add it to authorized_keys?" "y"; then
+                        extra_prov_args+=("--create-ssh-key" "--ssh-authorize-key")
+                    fi
+                    ;;
+                incus)
+                    local incus_ch incus_port
+                    while true; do
+                        incus_ch="$(prompt_default "Incus Zabbly channel (stable or lts-6.0)" "stable")"
+                        if [[ "$incus_ch" == "stable" || "$incus_ch" == "lts-6.0" ]]; then
+                            break
+                        fi
+                        printf "Please enter 'stable' or 'lts-6.0'.\n"
+                    done
+                    while true; do
+                        incus_port="$(prompt_default "Incus Web UI port (localhost-only, 127.0.0.1:<port>)" "1443")"
+                        if [[ "$incus_port" =~ ^[0-9]+$ ]] && (( incus_port >= 1 && incus_port <= 65535 )); then
+                            break
+                        fi
+                        printf "Please enter a valid port number (1-65535).\n"
+                    done
+                    extra_prov_args+=("--incus-channel" "$incus_ch" "--incus-ui-port" "$incus_port")
+                    ;;
+                ca-certs)
+                    local cert_path=""
+                    while true; do
+                        read -r -p "Path to CA cert file (.crt/.pem) or folder (leave blank for tools only / done): " cert_path || true
+                        cert_path="${cert_path#"${cert_path%%[![:space:]]*}"}"
+                        cert_path="${cert_path%"${cert_path##*[![:space:]]}"}"
+                        [[ -z "$cert_path" ]] && break
+                        cert_path="${cert_path/#\~/$HOME}"
+                        if [[ -f "$cert_path" || -d "$cert_path" ]]; then
+                            extra_prov_args+=("--ca-cert" "$cert_path")
+                            if ! prompt_yes_no "Add another CA certificate file or folder?" "n"; then
+                                break
+                            fi
+                        else
+                            printf "Path not found: '%s'. Please try again or leave blank.\n" "$cert_path"
+                        fi
+                    done
+                    ;;
+            esac
+        done
+    fi
+
     # Run provision.sh for selected core/optional tools only (without touching existing ones).
     if [[ ${#selected_tools[@]} -gt 0 ]]; then
         local want_zsh=0
@@ -315,6 +422,10 @@ main() {
             "--without-codex"
             "--without-code"
             "--without-docker"
+            "--without-ssh-server"
+            "--without-incus"
+            "--without-kvm"
+            "--without-ca-certs"
             "--without-pio"
         )
         for entry in "${selected_tools[@]}"; do
@@ -335,6 +446,9 @@ main() {
         if [[ ${#version_args[@]} -gt 0 ]]; then
             prov_args+=("${version_args[@]}")
         fi
+        if [[ ${#extra_prov_args[@]} -gt 0 ]]; then
+            prov_args+=("${extra_prov_args[@]}")
+        fi
         if [[ "$DRY_RUN" -eq 1 ]]; then
             prov_args+=("--dry-run")
         fi
@@ -343,6 +457,7 @@ main() {
     fi
 
     # Run any selected sibling setup-scripts/*/install.sh
+    local ran_siblings=()
     for entry in "${selected_siblings[@]}"; do
         IFS='|' read -r id script_path <<<"$entry"
         if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -351,7 +466,19 @@ main() {
             log_info "Running sibling script '${id}' ($script_path)..."
             bash "$script_path"
         fi
+        ran_siblings+=("${id} (${script_path})")
     done
+
+    if [[ ${#ran_siblings[@]} -gt 0 ]]; then
+        printf '\n================================================================\n'
+        printf '  Additional setup scripts summary\n'
+        printf '================================================================\n'
+        local sib
+        for sib in "${ran_siblings[@]}"; do
+            printf '  [OK]   %s\n' "$sib"
+        done
+        printf '\n'
+    fi
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
